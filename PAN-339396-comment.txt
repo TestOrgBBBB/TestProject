@@ -1,0 +1,31 @@
+h3. QA verification of PR #129577
+
+Reproduced the issue on 11.2.7-h18 and verified the fix on 14.1.0-c77 (main) with an automated RCCA case. The case judges each build only from counters and timings, so it can be re-run on the backport builds (PAN-340507 to PAN-340511) when they are available.
+
+*Setup*
+* PA-VM (VM-Series-8, ESXi) managed by Panorama; SSL forward-proxy decryption on, so the transfer is decrypted
+* Real-Time WildFire on, QA real-time cloud, global real-time-hold = yes; antivirus profile with *wfrt-hold-mode = no*
+* MP and dataplane real-time WildFire caches cleared before every transfer; iperf3 background traffic, 800 Mbps
+* Repro files: apex-pmd-0.11.0.vsix, and an archive with bloom-filter-hit files *first* followed by the entries of apex-pmd-0.11.0-mod1.zip (the heavy jar last). With the hit files last, the same content gives a 8.9 ms longest call (hold mode ON, manual check)
+
+*Results, hold mode OFF*
+||Measurement||11.2.7-h18||14.1.0-c77 (2 runs)||
+|vsix: bloom lookups / MP queries|0 / 23,318|23,324 / 0|
+|vsix: longest mi_host_response call|1.71 s|no calls|
+|archive: bloom lookups (hits) / MP queries|0 / 14,302|14,308 (9) / 8|
+|archive: longest mi_host_response call|12.02 s|54.6 ms, 69.8 ms|
+|archive: CTD queue peak|87|7, 9|
+|archive: 800 Mbps background flow|25% for 11 consecutive seconds|1 s dip, 0 s|
+|archive: transfer time|49.1 s|20.2 s, 20.3 s|
+
+Without the fix the bloom filter is bypassed and every pattern goes to MP. With the fix the filter is consulted and only the 9 hits go to MP.
+
+*Notes*
+* The hold-mode ON path is unchanged by the PR: the same archive still gives a 0.39 to 0.54 s mi_host_response call and a CTD queue peak of 85 to 86 on both builds. Profiles that have hold mode enabled (e.g. "Shared - Wildfire-av") may still see short stalls; that matches the PAN-270905 / PAN-323876 items in the thread.
+* pkt_recv_skip_inflight did not increment in any run, including during the 12 s stall. The symptom shows as the mi_host_response duration and the collapse of the background flow. ESXi/GCP receive-buffer drops cannot be seen from the firewall.
+* The ticket's apex-pmd vsix gives no bloom-filter hits on the QA filter, so the hit-first archive supplies the hits. Customer files and the production filter were not used. Not tested: the mod3 archive.
+
+*Artifacts*
+* TestRail: C1709133 (RCCA folder, CTD)
+* Automation: panos-tests, branch feature/rcca-pan-339396
+* Results: blacktea job_panos_db_2067282 (11.2.7-h18, FAIL), job_panos_db_2067343 and job_panos_db_2067369 (14.1.0-c77, PASS)
